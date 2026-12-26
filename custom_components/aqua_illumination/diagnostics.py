@@ -10,6 +10,13 @@ TO_REDACT = {"host", "serial", "serial_number", "configuration_url", "title"}
 
 async def async_get_config_entry_diagnostics(hass, entry) -> dict:
     coord = hass.data[DOMAIN][entry.entry_id]
+    if entry.data.get("type") == "pump":
+        return async_redact_data({
+            "entry": {"data": dict(entry.data), "options": dict(entry.options)},
+            "data": coord.data, "program": coord.program, "enabled": coord.enabled,
+            "hold": coord.hold, "last_command_ok": coord.last_command_ok,
+            "last_error": coord.dropout.last_error,
+        }, TO_REDACT | {"address", "serial"})
     d = coord.dropout
     iso = lambda t: t.isoformat() if t else None  # noqa: E731
     return async_redact_data({

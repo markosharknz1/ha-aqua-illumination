@@ -5,11 +5,16 @@ from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.const import PERCENTAGE
 
 from .api import raw_to_percent
-from .const import DOMAIN, channel_label
+from .const import CONF_TYPE, TYPE_PUMP, DOMAIN, channel_label
 from .entity import AquaEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
+    if entry.data.get(CONF_TYPE) == TYPE_PUMP:
+        from .pump_entities import entities
+
+        async_add_entities(entities("number", hass.data[DOMAIN][entry.entry_id]))
+        return
     coord = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(ChannelNumber(coord, ch) for ch in coord.channels)
 

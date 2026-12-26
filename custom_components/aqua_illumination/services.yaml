@@ -272,3 +272,31 @@ storm:
           min: 5
           max: 120
           unit_of_measurement: s
+set_program:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: aqua_illumination
+          multiple: true
+    start:
+      required: true
+      selector:
+        time:
+    repeat:
+      selector:
+        boolean:
+    steps:
+      required: true
+      example: '[{"flow": 80, "minutes": 240}, {"flow": 40, "minutes": 360}]'
+      selector:
+        object:
+clear_program:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: aqua_illumination
+          multiple: true

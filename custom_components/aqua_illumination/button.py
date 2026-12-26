@@ -5,11 +5,16 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN
+from .const import CONF_TYPE, TYPE_PUMP, DOMAIN
 from .entity import AquaEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
+    if entry.data.get(CONF_TYPE) == TYPE_PUMP:
+        from .pump_entities import entities
+
+        async_add_entities(entities("button", hass.data[DOMAIN][entry.entry_id]))
+        return
     coord = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([SyncClockButton(coord), RefreshButton(coord), StormButton(coord)])
 

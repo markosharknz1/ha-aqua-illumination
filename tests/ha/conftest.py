@@ -106,7 +106,7 @@ def _enable(enable_custom_integrations):
 
 @pytest.fixture(autouse=True)
 def _no_web(hass: HomeAssistant):
-    for name in ("http", "frontend", "network"):
+    for name in ("http", "frontend", "network", "bluetooth_adapters"):
         hass.config.components.add(name)
     with patch("custom_components.aqua_illumination.panel.async_register_card", AsyncMock()):
         yield

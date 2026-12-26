@@ -3,8 +3,7 @@
 # Aqua Illumination for Home Assistant
 
 Local, cloud-free control of **Aqua Illumination Prime** lights (verified on a
-Prime 16, firmware 2.5.1) with a dashboard card. Wavemaker (Nero) support is
-planned in the same repo — see [Roadmap](#roadmap).
+Prime 16, firmware 2.5.1) with a dashboard card. AI pumps are supported experimentally over Bluetooth.
 
 > Unofficial. Not affiliated with Aqua Illumination / EcoTech Marine. The API
 > was worked out from the myAI app and the community
@@ -63,6 +62,20 @@ In the card's **Night light** sheet, tick **Follow the moon**. The glow then swi
 ## When the light is unreachable
 Once a light has connected once, it still loads after a restart even if it cannot be reached: entities show as unavailable, the Connection sensor is off, and everything comes back by itself.
 
+## AI pumps (experimental, Bluetooth)
+AI pumps speak Bluetooth only. You need a Bluetooth adapter or an ESPHome Bluetooth proxy near the pump, and the myAI app closed (the pump takes one connection at a time). Add it with **Add integration > Aqua Illumination > Add a pump**, or accept the discovered device.
+
+**Not tested on a Nero.** The commands come from [tristansgray/ha-aqua-illumination-ble](https://github.com/tristansgray/ha-aqua-illumination-ble) (MIT), verified there on an Axis 40. This integration additionally varies the flow and duration inside their captured "full flow" command. Watch the pump the first time.
+
+- Entities: flow, speed (rpm), program, connection, *Schedule* switch, manual flow (holds one hour), Feed / Off / Full flow / Resume buttons. Feed and Off times are options.
+- **Programs** (steps of flow and length, start time, optional repeat) are run **by Home Assistant**: the pump's own schedule cannot be written over Bluetooth. Each period is sent as a timed flow of at most 31 minutes, so if Home Assistant or Bluetooth stops, the pump returns to its own schedule. Services: `set_program`, `clear_program`.
+- Wave modes are not available (their commands have not been captured).
+- Card:
+```yaml
+type: custom:aqua-illumination-pump-card
+entity: sensor.ai_pump_1122_program
+```
+
 ## Setup, options, dashboard
 - **Add integration** offers *Enter the IP* or *Search my network* (scans your subnet for lights, or the networks you list). Lights that change address are re-found by DHCP discovery.
 - **Options**: poll interval, automatic clock, and Night feeding **level** and **channels** (none ticked = the red channels).
@@ -92,9 +105,7 @@ All take an `entity_id` of any entity belonging to the light.
 
 ## Roadmap
 - A card control for stealth (currently service + diagnostic sensor only; its exact behaviour on the light is untested).
-- Wavemaker (Nero) cards in this repo, modelled on the Jebao pump cards. **Not started** — the app
-  drives pumps through a separate "Director/Mobius" hub API (`/api/controller`, `/api/tanks`,
-  `/api/groups`), and no pump hardware has been available to capture against.
+- Pump wave modes, and confirming the commands on a Nero.
 - Storm / acclimation / stealth endpoints (not present on Prime 16 firmware 2.5.1 —
   `storm` and `acclimation` return 404 there).
 

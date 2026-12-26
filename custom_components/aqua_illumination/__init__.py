@@ -10,7 +10,14 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .api import AquaIlluminationClient, AquaIlluminationError
 from .const import (
     CONF_AUTO_CLOCK,
+    CONF_ADDRESS,
+    CONF_FEED_MINUTES,
     CONF_HOST,
+    CONF_OFF_MINUTES,
+    CONF_TYPE,
+    DEFAULT_FEED_MINUTES,
+    DEFAULT_OFF_MINUTES,
+    TYPE_PUMP,
     CONF_IDENTITY,
     CONF_TEMP_ALERT,
     DEFAULT_TEMP_ALERT,
@@ -40,6 +47,24 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     await async_register_card(hass)
 
 
+PUMP_PLATFORMS = ["number", "switch", "sensor", "binary_sensor", "button"]
+
+
+async def _async_setup_pump(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    from .pump import PumpCoordinator
+
+    coordinator = PumpCoordinator(
+        hass, entry.data[CONF_ADDRESS], {**entry.data, "name": entry.title},
+        int(entry.options.get(CONF_FEED_MINUTES, DEFAULT_FEED_MINUTES)),
+        int(entry.options.get(CONF_OFF_MINUTES, DEFAULT_OFF_MINUTES)))
+    await coordinator.async_start()
+    entry.async_on_unload(coordinator.async_shutdown)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    entry.async_on_unload(entry.add_update_listener(_async_reload))
+    await hass.config_entries.async_forward_entry_setups(entry, PUMP_PLATFORMS)
+    return True
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await _async_register_frontend(hass)
     return True
@@ -47,6 +72,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await _async_register_frontend(hass)
+    if entry.data.get(CONF_TYPE) == TYPE_PUMP:
+        return await _async_setup_pump(hass, entry)
     client = AquaIlluminationClient(async_get_clientsession(hass), entry.data[CONF_HOST])
     error = None
     try:
@@ -93,7 +120,8 @@ async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    platforms = PUMP_PLATFORMS if entry.data.get(CONF_TYPE) == TYPE_PUMP else PLATFORMS
+    ok = await hass.config_entries.async_unload_platforms(entry, platforms)
     if ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return ok

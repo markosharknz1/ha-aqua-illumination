@@ -11,7 +11,7 @@
  *   always_unlocked: true     # no lock, controls always live
  *   lock_seconds: 120         # idle time before it relocks
  */
-const CARD_VERSION = "0.9.0";
+const CARD_VERSION = "0.10.0";
 const LOCK_AFTER_SECONDS = 120;  // idle time before the card locks itself again
 const BUILTIN_PRESETS = ["Standard day", "Coral growth", "Acclimation (gentle)"];
 
@@ -908,4 +908,188 @@ window.customCards.push({
   type: "aqua-illumination-card",
   name: "Aqua Illumination",
   description: "Schedule chart, live channel levels and controls for an AI Prime light",
+});
+
+/* AI pump card - timeline and step editor in the style of the Jebao pump card.
+ *
+ *   type: custom:aqua-illumination-pump-card
+ *   entity: sensor.ai_pump_1122_program    # the pump's "Program" sensor
+ *
+ * View-only until "Edit" is pressed (always_unlocked: true removes the lock).
+ */
+const pumpEsc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// Preview only: mirrors program.py, which validates whatever is saved.
+const pumpPeriods = (prog) => {
+  const total = prog.steps.reduce((a, s) => a + s.minutes, 0);
+  if (!prog.steps.length || prog.steps.some((s) => !(s.minutes >= 1))) return { error: "Each step needs a length." };
+  if (!prog.repeat && total > 1440) return { error: `The steps add up to ${(total / 60).toFixed(1)} h - more than a day.` };
+  const limit = prog.repeat ? 1440 : total;
+  const periods = [];
+  for (let i = 0, cursor = prog.start, placed = 0; placed < limit; i++) {
+    const step = prog.steps[i % prog.steps.length];
+    const len = Math.min(step.minutes, limit - placed);
+    const a = cursor % 1440, b = a + len;
+    for (const [s, e] of b <= 1440 ? [[a, b]] : [[a, 1440], [0, b - 1440]]) periods.push({ start: s, end: e, flow: step.flow });
+    cursor += len; placed += len;
+    if (periods.length > 96) return { error: "Too many periods - use longer steps." };
+  }
+  return { periods };
+};
+
+class AquaPumpCard extends HTMLElement {
+  setConfig(config) {
+    if (!config.entity || !config.entity.startsWith("sensor.")) throw new Error("Set 'entity' to the pump's 'Program' sensor");
+    this._config = config;
+    this._prefix = config.entity.split(".")[1].replace(/_program$/, "");
+    if (!this._root) {
+      this._root = this.attachShadow({ mode: "open" });
+      this._root.innerHTML = `<style>${AquaIlluminationCard.css}${AquaPumpCard.css}</style><ha-card></ha-card>`;
+      this._card = this._root.querySelector("ha-card");
+    }
+  }
+
+  getCardSize() { return 6; }
+  static getStubConfig(hass) {
+    const found = hass && Object.keys(hass.states || {}).find((id) => id.startsWith("sensor.") && id.endsWith("_program")
+      && hass.states[id].attributes && "periods" in hass.states[id].attributes);
+    return { entity: found || "sensor.ai_pump_program" };
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._edit) this._render();  // never redraw under someone's typing
+  }
+
+  _locked() { return this._config.always_unlocked !== true && !this._unlocked; }
+
+  _render() {
+    const st = this._hass.states[this._config.entity];
+    if (!st) { this._card.innerHTML = `<div class="pad warn">Entity ${pumpEsc(this._config.entity)} not found</div>`; return; }
+    if (this._edit) { this._renderEditor(); return; }
+    const a = st.attributes, locked = this._locked(), inert = locked ? " inert" : "", lk = locked ? " locked" : "";
+    const title = this._config.name || (a.friendly_name || "Pump").replace(/ Program$/, "");
+    const status = a.hold ? { feed: "Feeding", off: "Off", flow: "Manual flow" }[a.hold.kind] : a.target_flow != null ? "Running program" : "On its own schedule";
+    const until = a.hold && a.hold.until ? ` until ${new Date(a.hold.until).toTimeString().slice(0, 5)}` : "";
+    this._card.innerHTML = `<div class="pad">
+      <div class="head"><div class="title">${pumpEsc(title)}</div>
+        <div class="meta">${a.online ? `${a.flow}% · ${a.rpm} rpm` : ""}
+          ${this._config.always_unlocked === true ? "" : `<button class="chip lockbtn ${locked ? "" : "on"}" data-act="lock">${locked ? "Edit" : "Done"}</button>`}</div></div>
+      ${a.online ? "" : `<div class="warn">⚠ Pump out of reach - close the myAI app and check Bluetooth range</div>`}
+      ${a.last_command_ok === false ? `<div class="warn">⚠ The pump did not take the last command</div>` : ""}
+      <div class="foot">${status}${until}</div>
+      ${this._timeline(a.periods || [])}
+      <div class="toggles${lk}"${inert}>
+        <button class="chip ${a.enabled ? "on" : ""}" data-act="sched">Schedule ${a.enabled ? "on" : "off"}</button>
+        <button class="chip" data-act="program">${a.program ? "Edit program" : "Build program"}</button>
+      </div>
+      <div class="toggles${lk}"${inert}>
+        <button class="chip" data-act="feed">Feed</button>
+        <button class="chip" data-act="off">Off</button>
+        <button class="chip" data-act="full">Full flow</button>
+        <button class="chip ${a.hold ? "on" : ""}" data-act="resume">Resume</button>
+      </div></div>`;
+    this._card.querySelectorAll("[data-act]").forEach((b) => { b.onclick = () => this._act(b.dataset.act, a); });
+  }
+
+  async _call(domain, service, data) {
+    try { await this._hass.callService(domain, service, data); return true; }
+    catch (err) { alert(err.message || String(err)); return false; }
+  }
+
+  _act(act, a) {
+    if (act === "lock") { this._unlocked = !this._unlocked; this._render(); return; }
+    if (act === "sched") this._call("switch", "toggle", { entity_id: `switch.${this._prefix}_schedule` });
+    if (["feed", "off", "resume"].includes(act)) this._call("button", "press", { entity_id: `button.${this._prefix}_${act}` });
+    if (act === "full") this._call("button", "press", { entity_id: `button.${this._prefix}_full_flow` });
+    if (act === "program") {
+      const p = a.program || { start: 480, repeat: false, steps: [{ flow: 80, minutes: 240 }, { flow: 40, minutes: 360 }] };
+      this._edit = { start: p.start, repeat: p.repeat, steps: p.steps.map((s) => ({ ...s })) };
+      this._renderEditor();
+    }
+  }
+
+  _timeline(periods) {
+    const now = new Date(), mins = now.getHours() * 60 + now.getMinutes();
+    const bars = periods.map((p) => `<rect class="bar" x="${p.start}" y="${100 - p.flow}" width="${Math.max(1, p.end - p.start)}" height="${p.flow}"><title>${hhmm(p.start)}-${p.end === 1440 ? "24:00" : hhmm(p.end)} · ${p.flow}%</title></rect>`).join("");
+    return `<svg viewBox="0 0 1440 100" preserveAspectRatio="none" class="chart bars">
+      ${[360, 720, 1080].map((x) => `<line class="grid" x1="${x}" x2="${x}" y1="0" y2="100"/>`).join("")}${bars}
+      <line class="now" x1="${mins}" x2="${mins}" y1="0" y2="100"/></svg>
+      <div class="ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>`;
+  }
+
+  _renderEditor() {
+    const e = this._edit, preview = pumpPeriods(e);
+    this._card.innerHTML = `<div class="pad">
+      <div class="head"><div class="title">Pump program</div></div>
+      <div class="presets"><span>Start</span><input type="time" data-f="start" value="${hhmm(e.start)}">
+        <label><input type="checkbox" data-f="repeat" ${e.repeat ? "checked" : ""}> Repeat all day</label></div>
+      ${e.steps.map((s, i) => `<div class="step" data-step="${i}">
+        <div class="presets"><b>${i + 1}</b><input type="range" min="10" max="100" step="5" value="${s.flow}" data-f="flow" style="--p:${s.flow}%;flex:1"><span data-v>${s.flow}%</span></div>
+        <div class="presets"><input type="number" min="0" max="24" data-f="hours" value="${Math.floor(s.minutes / 60)}"><span>h</span>
+          <input type="number" min="0" max="59" data-f="mins" value="${s.minutes % 60}"><span>min</span>
+          <button class="chip" data-s="up" ${i ? "" : "disabled"}>↑</button><button class="chip" data-s="down" ${i < e.steps.length - 1 ? "" : "disabled"}>↓</button>
+          <button class="chip" data-s="del" ${e.steps.length > 1 ? "" : "disabled"}>✕</button></div></div>`).join("")}
+      <div class="presets"><button class="chip" data-s="add">+ Step</button></div>
+      ${preview.error ? `<div class="warn">${preview.error}</div>` : this._timeline(preview.periods)}
+      <div class="foot">Flows are 10-100%. Outside the program the pump follows its own schedule.</div>
+      <div class="toggles"><button class="chip on" data-s="save" ${preview.error ? "disabled" : ""}>Save</button>
+        <button class="chip" data-s="cancel">Cancel</button>
+        <button class="chip" data-s="clear">Delete program</button></div></div>`;
+    this._card.querySelectorAll("[data-f]").forEach((el) => {
+      const row = el.closest("[data-step]"), step = row && e.steps[Number(row.dataset.step)];
+      const f = el.dataset.f;
+      if (f === "flow") el.oninput = () => {
+        step.flow = Number(el.value);
+        el.style.setProperty("--p", `${el.value}%`);
+        row.querySelector("[data-v]").textContent = `${el.value}%`;
+      };
+      el.onchange = () => {
+        if (f === "start" && el.value) { const [h, m] = el.value.split(":").map(Number); e.start = h * 60 + m; }
+        if (f === "repeat") e.repeat = el.checked;
+        if (f === "hours" || f === "mins") {
+          const n = (k) => Math.max(0, Number(row.querySelector(`[data-f=${k}]`).value) || 0);
+          step.minutes = Math.min(1440, n("hours") * 60 + n("mins"));
+        }
+        this._renderEditor();
+      };
+    });
+    this._card.querySelectorAll("[data-s]").forEach((b) => {
+      b.onclick = async () => {
+        const s = b.dataset.s, row = b.closest("[data-step]"), i = row ? Number(row.dataset.step) : -1;
+        const close = () => { this._edit = null; this._render(); };
+        if (s === "add") e.steps.push({ flow: e.steps[e.steps.length - 1].flow, minutes: 60 });
+        if (s === "del") e.steps.splice(i, 1);
+        if (s === "up") [e.steps[i - 1], e.steps[i]] = [e.steps[i], e.steps[i - 1]];
+        if (s === "down") [e.steps[i + 1], e.steps[i]] = [e.steps[i], e.steps[i + 1]];
+        if (s === "cancel") return close();
+        if (s === "clear") {
+          if (confirm("Delete the program? The pump goes back to its own schedule.")
+            && await this._call("aqua_illumination", "clear_program", { entity_id: this._config.entity })) close();
+          return;
+        }
+        if (s === "save") {
+          if (await this._call("aqua_illumination", "set_program", {
+            entity_id: this._config.entity, start: `${hhmm(e.start)}:00`, repeat: e.repeat, steps: e.steps })) close();
+          return;
+        }
+        this._renderEditor();
+      };
+    });
+  }
+}
+
+AquaPumpCard.css = `
+  .bars{height:90px}
+  .bar{fill:var(--primary-color,#03a9f4);opacity:.75}
+  .ticks{display:flex;justify-content:space-between;font-size:.7em;opacity:.6}
+  .step{border-top:1px solid var(--divider-color,#8884);padding:4px 0}
+  input[type=number]{width:52px}
+`;
+
+customElements.define("aqua-illumination-pump-card", AquaPumpCard);
+window.customCards.push({
+  type: "aqua-illumination-pump-card",
+  name: "Aqua Illumination pump",
+  description: "Program timeline and controls for an AI pump",
 });

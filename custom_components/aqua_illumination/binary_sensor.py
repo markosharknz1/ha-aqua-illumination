@@ -7,11 +7,16 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.const import EntityCategory
 
-from .const import DOMAIN
+from .const import CONF_TYPE, TYPE_PUMP, DOMAIN
 from .entity import AquaEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
+    if entry.data.get(CONF_TYPE) == TYPE_PUMP:
+        from .pump_entities import entities
+
+        async_add_entities(entities("binary_sensor", hass.data[DOMAIN][entry.entry_id]))
+        return
     coord = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([ConnectionSensor(coord), OverheatSensor(coord)])
 

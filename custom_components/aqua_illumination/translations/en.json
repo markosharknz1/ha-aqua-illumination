@@ -17,7 +17,8 @@
         "title": "Aqua Illumination light",
         "menu_options": {
           "manual": "Enter the light's IP address",
-          "search": "Search my network"
+          "search": "Search my network",
+          "pump": "Add a pump (Bluetooth, experimental)"
         }
       },
       "search": {
@@ -32,18 +33,33 @@
         "data": {
           "host": "Light"
         }
+      },
+      "pump": {
+        "title": "Pick a pump",
+        "data": {
+          "address": "Pump"
+        }
+      },
+      "pump_confirm": {
+        "title": "AI pump (experimental)",
+        "description": "Pump support is experimental: the Bluetooth commands were verified by another project on an Axis 40, and have not been tested on a Nero. Watch the pump the first time you use it. Close the myAI app before continuing. ({address})",
+        "data": {
+          "name": "Name (optional)"
+        }
       }
     },
     "error": {
       "cannot_connect": "Could not reach an Aqua Illumination light at that address.",
       "not_parent": "That light is a child of a linked pair - use the parent light's address.",
       "bad_network": "That is not a valid network (use e.g. 192.168.1.0/24).",
-      "none_found": "No new lights answered. Check it is powered and on the same network."
+      "none_found": "No new lights answered. Check it is powered and on the same network.",
+      "pump_unreachable": "Could not connect. Close the myAI app on every phone and move a Bluetooth adapter or proxy closer."
     },
     "abort": {
       "already_configured": "That light is already set up.",
       "cannot_connect": "Could not reach the light.",
-      "not_parent": "That light is a child of a linked pair - set up the parent."
+      "not_parent": "That light is a child of a linked pair - set up the parent.",
+      "no_pumps": "No pumps are advertising. Close the myAI app, and check Home Assistant has a Bluetooth adapter or proxy in range."
     }
   },
   "options": {
@@ -55,6 +71,12 @@
           "night_feed_level": "Night feeding level (%)",
           "night_feed_channels": "Night feeding channels (none ticked = the red channels)",
           "temp_alert": "Overheat alert at (\u00b0C)"
+        }
+      },
+      "pump_options": {
+        "data": {
+          "feed_minutes": "Feed for (minutes)",
+          "off_minutes": "Off resumes after (minutes, 0 = stays off)"
         }
       }
     }

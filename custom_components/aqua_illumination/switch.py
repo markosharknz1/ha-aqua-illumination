@@ -4,7 +4,7 @@ from __future__ import annotations
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import DOMAIN, SCENE_MINUTES
+from .const import CONF_TYPE, TYPE_PUMP, DOMAIN, SCENE_MINUTES
 from .effects import viewing_levels
 from .entity import AquaEntity
 
@@ -12,6 +12,11 @@ NIGHT_FEED_CHANNELS = ("deep_red", "red", "far_red")
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
+    if entry.data.get(CONF_TYPE) == TYPE_PUMP:
+        from .pump_entities import entities
+
+        async_add_entities(entities("switch", hass.data[DOMAIN][entry.entry_id]))
+        return
     coord = hass.data[DOMAIN][entry.entry_id]
     ents = [ScheduleSwitch(coord), NightFeedSwitch(coord), NightLightSwitch(coord), LightsOffSwitch(coord), AllLightsSwitch(coord),
             AcclimationSwitch(coord), SceneSwitch(coord, "maintenance", "Maintenance light", "mdi:wrench"),

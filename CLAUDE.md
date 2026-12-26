@@ -61,6 +61,11 @@ Offline startup (cached identity in entry.data + `caps` in the Store; `coordinat
 BUG FIXED: writes used async_request_refresh (debounced 10 s), so the next action saw stale data and saved the wrong state to restore. Now async_refresh, and overrides snapshot from the light.
 TESTS: `pytest -c pytest-ha.ini` = real HA core in-process (10 tests, works on Windows; async_get_clientsession must be patched); pure suite `python -m pytest -p no:socket -p no:homeassistant -q`. Use the HA suite for every change. New features NOT run on the physical light; storm timing over real HTTP unmeasured.
 
+## v0.10.0 (local commit, not released) - AI pumps over Bluetooth, EXPERIMENTAL
+AI pumps are Mobius BLE only (the Director/Mobius HTTP idea was wrong). Protocol: tristansgray/ha-aqua-illumination-ble (MIT; credited in mobius.py), verified by them on an Axis 40 only; NOT tested by us on any pump. Our extrapolation: `mobius.timed_flow` varies duration (offset 6) and flow (offset 25) of their captured full-flow command - a test proves timed_flow(100,3600) equals the capture byte for byte.
+Same domain, entry.data type="pump": pump.py (coordinator; HA runs programs as timed flows <=31 min, re-sent every 20 min = failsafe), program.py (compile, ported from the Jebao card's program editor), pump_ble.py (connect per operation), pump_entities.py, card `aqua-illumination-pump-card` in the same JS file. HA tests in tests/ha/test_pump.py (fake link). Real BLE transport (pump_ble.py) has never run.
+Needs from the user with hardware: does a timed flow below 100% work (card shows "did not take the last command" if readback differs), do Feed/Off/Resume behave.
+
 ## NOT verified
 Entity layer on a running HA (platform setup, registry, dhcp step); card against real HA; night-feeding restore across a restart;
 `power`-endpoint HD overdrive (>100 %) not exposed.

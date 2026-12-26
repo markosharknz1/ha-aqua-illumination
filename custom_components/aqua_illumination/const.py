@@ -7,6 +7,13 @@ CONF_POLL_INTERVAL = "poll_interval"
 CONF_AUTO_CLOCK = "auto_clock"
 CONF_NIGHT_FEED_LEVEL = "night_feed_level"
 CONF_TEMP_ALERT = "temp_alert"
+CONF_TYPE = "type"
+TYPE_PUMP = "pump"
+CONF_ADDRESS = "address"
+CONF_FEED_MINUTES = "feed_minutes"
+CONF_OFF_MINUTES = "off_minutes"
+DEFAULT_FEED_MINUTES = 10
+DEFAULT_OFF_MINUTES = 30   # 0 = stay off until resumed
 CONF_IDENTITY = "identity"
 DEFAULT_TEMP_ALERT = 55  # degrees C at the heatsink
 SCENE_MINUTES = 60      # maintenance / viewing light revert after this

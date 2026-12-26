@@ -11,6 +11,8 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
 from .api import AquaIlluminationError
+from .pump import PumpCoordinator
+from .pump_ble import PumpError
 from .const import DOMAIN, SERVICE_SET_SCHEDULE, SERVICE_SYNC_CLOCK
 
 SERVICE_SET_CHANNELS = "set_channels"
@@ -90,6 +92,15 @@ STORM = vol.Schema({
     **_BASE,
     vol.Optional("duration", default=20): vol.All(vol.Coerce(float), vol.Range(min=5, max=120)),
 })
+SET_PROGRAM = vol.Schema({
+    **_BASE,
+    vol.Required("start"): cv.time,
+    vol.Optional("repeat", default=False): cv.boolean,
+    vol.Required("steps"): [{
+        vol.Required("flow"): vol.All(vol.Coerce(float), vol.Range(min=10, max=100)),
+        vol.Required("minutes"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+    }],
+})
 COPY_SCHEDULE = vol.Schema({
     vol.Required("source"): cv.entity_id,
     vol.Required("entity_id"): cv.entity_ids,
@@ -99,7 +110,7 @@ COPY_SCHEDULE = vol.Schema({
 def _coordinator(hass: HomeAssistant, entity_id: str):
     ent = er.async_get(hass).async_get(entity_id)
     coord = hass.data.get(DOMAIN, {}).get(ent.config_entry_id) if ent else None
-    if coord is None:
+    if coord is None or isinstance(coord, PumpCoordinator):
         raise HomeAssistantError(f"{entity_id} does not belong to an Aqua Illumination light")
     return coord
 
@@ -211,6 +222,34 @@ def async_register_services(hass: HomeAssistant) -> None:
             c.async_start_storm(d["duration"])
         await _run(call, go)
 
+    def pump_of(entity_id: str) -> PumpCoordinator:
+        ent = er.async_get(hass).async_get(entity_id)
+        coord = hass.data.get(DOMAIN, {}).get(ent.config_entry_id) if ent else None
+        if not isinstance(coord, PumpCoordinator):
+            raise HomeAssistantError(f"{entity_id} does not belong to an Aqua Illumination pump")
+        return coord
+
+    async def on_pumps(call: ServiceCall, fn) -> None:
+        errors = []
+        for pump in [pump_of(e) for e in call.data["entity_id"]]:
+            try:
+                await fn(pump)
+            except (PumpError, ValueError) as err:
+                errors.append(f"{pump.address[-5:]}: {err}")
+        if errors:
+            raise HomeAssistantError("; ".join(errors))
+
+    async def set_program(call: ServiceCall) -> None:
+        start = call.data["start"]
+        program = {"start": start.hour * 60 + start.minute, "repeat": call.data["repeat"],
+                   "steps": call.data["steps"]}
+        await on_pumps(call, lambda p: p.async_set_program(program))
+
+    async def clear_program(call: ServiceCall) -> None:
+        await on_pumps(call, lambda p: p.async_clear_program())
+
+    hass.services.async_register(DOMAIN, "set_program", set_program, SET_PROGRAM)
+    hass.services.async_register(DOMAIN, "clear_program", clear_program, SYNC_CLOCK)
     hass.services.async_register(DOMAIN, "set_acclimation", set_acclimation, SET_ACCLIMATION)
     hass.services.async_register(DOMAIN, "storm", storm, STORM)
     hass.services.async_register(DOMAIN, "set_stealth", set_stealth, SET_STEALTH)

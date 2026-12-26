@@ -7,11 +7,20 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .mobius import SERVICE
+from .pump_ble import PumpError, PumpLink
 from .api import AquaIlluminationClient, AquaIlluminationError
 from .discovery import adapter_networks, hosts_from_cidr, scan
 from .const import (
     CONF_AUTO_CLOCK,
+    CONF_ADDRESS,
+    CONF_FEED_MINUTES,
     CONF_HOST,
+    CONF_OFF_MINUTES,
+    CONF_TYPE,
+    DEFAULT_FEED_MINUTES,
+    DEFAULT_OFF_MINUTES,
+    TYPE_PUMP,
     CONF_NAME,
     CONF_NIGHT_FEED_CHANNELS,
     CONF_NIGHT_FEED_LEVEL,
@@ -30,7 +39,51 @@ class AquaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     async def async_step_user(self, user_input=None):
-        return self.async_show_menu(step_id="user", menu_options=["manual", "search"])
+        return self.async_show_menu(step_id="user", menu_options=["manual", "search", "pump"])
+
+    # -- pumps (Bluetooth) ------------------------------------------------
+    async def async_step_bluetooth(self, discovery_info):
+        """A Mobius device is advertising. Lights use WiFi, so this is a pump."""
+        await self.async_set_unique_id(discovery_info.address)
+        self._abort_if_unique_id_configured()
+        self._address = discovery_info.address
+        self.context["title_placeholders"] = {"name": f"AI pump {discovery_info.address[-5:]}"}
+        return await self.async_step_pump_confirm()
+
+    async def async_step_pump(self, user_input=None):
+        from homeassistant.components import bluetooth
+
+        if user_input is not None:
+            self._address = user_input[CONF_ADDRESS]
+            await self.async_set_unique_id(self._address)
+            self._abort_if_unique_id_configured()
+            return await self.async_step_pump_confirm()
+        known = self._async_current_ids()
+        found = {
+            i.address: f"{i.name or 'MOBIUS'} ({i.address})"
+            for i in bluetooth.async_discovered_service_info(self.hass, connectable=True)
+            if i.address not in known and (i.name == "MOBIUS" or SERVICE in i.service_uuids)
+        }
+        if not found:
+            return self.async_abort(reason="no_pumps")
+        return self.async_show_form(
+            step_id="pump", data_schema=vol.Schema({vol.Required(CONF_ADDRESS): vol.In(found)}))
+
+    async def async_step_pump_confirm(self, user_input=None):
+        errors = {}
+        if user_input is not None:
+            try:
+                info = await PumpLink(self.hass, self._address).device_info()
+            except PumpError:
+                errors["base"] = "pump_unreachable"
+            else:
+                return self.async_create_entry(
+                    title=user_input.get(CONF_NAME) or f"AI pump {self._address[-5:].replace(':', '')}",
+                    data={CONF_TYPE: TYPE_PUMP, CONF_ADDRESS: self._address,
+                          **{k: info.get(k, "") for k in ("model", "firmware", "serial")}})
+        return self.async_show_form(
+            step_id="pump_confirm", data_schema=vol.Schema({vol.Optional(CONF_NAME): str}),
+            errors=errors, description_placeholders={"address": self._address})
 
     async def async_step_search(self, user_input=None):
         """Scan the local network for lights (the light's own address may change)."""
@@ -145,11 +198,21 @@ class AquaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class AquaOptionsFlow(config_entries.OptionsFlow):
+    async def async_step_pump_options(self, user_input=None):
+        return self.async_create_entry(data=user_input)
+
     # Do not set self.config_entry: it is a read-only property on modern HA.
     async def async_step_init(self, user_input=None):
         if user_input is not None:
             return self.async_create_entry(data=user_input)
         o = self.config_entry.options
+        if self.config_entry.data.get(CONF_TYPE) == TYPE_PUMP:
+            return self.async_show_form(step_id="pump_options", data_schema=vol.Schema({
+                vol.Optional(CONF_FEED_MINUTES, default=o.get(CONF_FEED_MINUTES, DEFAULT_FEED_MINUTES)):
+                    vol.All(vol.Coerce(int), vol.Range(min=1, max=60)),
+                vol.Optional(CONF_OFF_MINUTES, default=o.get(CONF_OFF_MINUTES, DEFAULT_OFF_MINUTES)):
+                    vol.All(vol.Coerce(int), vol.Range(min=0, max=240)),
+            }))
         coord = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
         channels = coord.channels if coord else []
         extra = {}

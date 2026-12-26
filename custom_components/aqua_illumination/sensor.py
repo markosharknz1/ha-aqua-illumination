@@ -4,7 +4,7 @@ from __future__ import annotations
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import EntityCategory, UnitOfTemperature
 
-from .const import DOMAIN
+from .const import CONF_TYPE, TYPE_PUMP, DOMAIN
 from homeassistant.util import dt as dt_util
 
 from .entity import AquaEntity
@@ -12,6 +12,11 @@ from .moon import PHASES, moon_phase
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
+    if entry.data.get(CONF_TYPE) == TYPE_PUMP:
+        from .pump_entities import entities
+
+        async_add_entities(entities("sensor", hass.data[DOMAIN][entry.entry_id]))
+        return
     coord = hass.data[DOMAIN][entry.entry_id]
     ents = [TempSensor(coord), ScheduleSensor(coord), ClockSensor(coord), MoonSensor(coord)]
     if (coord.data or {}).get("stealth") is not None:
