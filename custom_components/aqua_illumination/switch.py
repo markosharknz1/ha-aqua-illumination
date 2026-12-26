@@ -4,7 +4,8 @@ from __future__ import annotations
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, SCENE_MINUTES
+from .effects import viewing_levels
 from .entity import AquaEntity
 
 NIGHT_FEED_CHANNELS = ("deep_red", "red", "far_red")
@@ -12,7 +13,9 @@ NIGHT_FEED_CHANNELS = ("deep_red", "red", "far_red")
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coord = hass.data[DOMAIN][entry.entry_id]
-    ents = [ScheduleSwitch(coord), NightFeedSwitch(coord), NightLightSwitch(coord), LightsOffSwitch(coord), AllLightsSwitch(coord)]
+    ents = [ScheduleSwitch(coord), NightFeedSwitch(coord), NightLightSwitch(coord), LightsOffSwitch(coord), AllLightsSwitch(coord),
+            AcclimationSwitch(coord), SceneSwitch(coord, "maintenance", "Maintenance light", "mdi:wrench"),
+            SceneSwitch(coord, "viewing", "Viewing light", "mdi:camera")]
     if (coord.data or {}).get("lunar") is not None:
         ents.append(MoonlightSwitch(coord))
     async_add_entities(ents)
@@ -63,6 +66,58 @@ class NightLightSwitch(AquaEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs) -> None:
         await self.coordinator.async_set_night(enable=False)
+
+
+class AcclimationSwitch(AquaEntity, SwitchEntity):
+    """Ease corals in: the schedule starts dimmer and climbs to full over some weeks.
+    Start level and length: aqua_illumination.set_acclimation or the card."""
+
+    _attr_name = "Acclimation"
+    _attr_icon = "mdi:stairs-up"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "acclimation")
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.acclimation.get("enable"))
+
+    @property
+    def extra_state_attributes(self):
+        a = self.coordinator.acclimation
+        return {"level": self.coordinator.acclimation_level, "start_percent": a.get("start_percent"),
+                "days": a.get("days"), "started": a.get("started")}
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.async_set_acclimation(enable=True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.async_set_acclimation(enable=False)
+
+
+class SceneSwitch(AquaEntity, SwitchEntity):
+    """A temporary look: maintenance (everything full) or viewing/photo. Off, or
+    after an hour, the light goes back to what it was doing."""
+
+    def __init__(self, coordinator, scene: str, name: str, icon: str) -> None:
+        super().__init__(coordinator, f"{scene}_light")
+        self._scene = scene
+        self._attr_name = name
+        self._attr_icon = icon
+
+    @property
+    def is_on(self) -> bool:
+        return (self.coordinator.override or {}).get("reason") == self._scene
+
+    async def async_turn_on(self, **kwargs) -> None:
+        channels = self.coordinator.channels
+        levels = ({c: 100 for c in channels} if self._scene == "maintenance"
+                  else viewing_levels(channels))
+        await self.coordinator.async_override(levels, SCENE_MINUTES, self._scene)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        if self.is_on:
+            await self.coordinator.async_cancel_override()
 
 
 class AllLightsSwitch(AquaEntity, SwitchEntity):

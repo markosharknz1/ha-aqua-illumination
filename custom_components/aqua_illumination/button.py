@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
 from .entity import AquaEntity
@@ -10,7 +11,7 @@ from .entity import AquaEntity
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coord = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([SyncClockButton(coord), RefreshButton(coord)])
+    async_add_entities([SyncClockButton(coord), RefreshButton(coord), StormButton(coord)])
 
 
 class SyncClockButton(AquaEntity, ButtonEntity):
@@ -37,3 +38,19 @@ class RefreshButton(AquaEntity, ButtonEntity):
     async def async_press(self) -> None:
         self.coordinator._schedule = None
         await self.coordinator.async_request_refresh()
+
+
+class StormButton(AquaEntity, ButtonEntity):
+    """About 20 seconds of lightning, then back to what the light was doing."""
+
+    _attr_name = "Lightning storm"
+    _attr_icon = "mdi:weather-lightning"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "lightning_storm")
+
+    async def async_press(self) -> None:
+        try:
+            self.coordinator.async_start_storm()
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err

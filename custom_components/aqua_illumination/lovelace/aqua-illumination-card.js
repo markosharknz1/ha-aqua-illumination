@@ -11,7 +11,7 @@
  *   always_unlocked: true     # no lock, controls always live
  *   lock_seconds: 120         # idle time before it relocks
  */
-const CARD_VERSION = "0.8.2";
+const CARD_VERSION = "0.9.0";
 const LOCK_AFTER_SECONDS = 120;  // idle time before the card locks itself again
 const BUILTIN_PRESETS = ["Standard day", "Coral growth", "Acclimation (gentle)"];
 
@@ -133,6 +133,23 @@ class AquaIlluminationCard extends HTMLElement {
       nowMin = h * 60 + m;
     }
 
+    // The night glow window, so the chart can draw it apart from the schedule.
+    const moonInfo = sched.attributes.moon || {};
+    const glow = !night.enable ? null
+      : night.follow_moon ? (moonInfo.window ? { start: moonInfo.window[0], end: moonInfo.window[1] } : null)
+      : { start: night.start, end: night.end };
+    const levels = {};
+    for (const c of chans) {
+      const st = this._hass.states[c.id];
+      if (st && !Number.isNaN(Number(st.state))) levels[c.key] = Number(st.state);
+    }
+    const hot = this._e("binary_sensor", "overheating");
+    const maint = this._e("switch", "maintenance_light");
+    const view = this._e("switch", "viewing_light");
+    const accl = this._e("switch", "acclimation");
+    const storm = this._e("button", "lightning_storm");
+    const baked = offline || night.enable ? [] : this._overnight(this._lastDay || []);
+
     const title = this._config.name || (sched.attributes.friendly_name || "").replace(/ Schedule data$/, "");
     this._card.innerHTML = `
       <div class="pad">
@@ -144,12 +161,16 @@ class AquaIlluminationCard extends HTMLElement {
           ? `<div class="warn schedoff">⚠ Schedule is OFF - the light is not following its schedule.
               <span${inertA}><button class="chip on" data-act="schedon">Turn on</button></span>${locked ? ` <span class="foot">(press Edit first)</span>` : ""}</div>` : ""}
         ${offline ? `<div class="warn">⚠ Light offline${ca.offline_since ? " for " + this._ago(ca.offline_since) : ""} — check its power and WiFi${ca.dropouts ? ` · ${ca.dropouts} dropout${ca.dropouts > 1 ? "s" : ""} this session` : ""}</div>` : ""}
+        ${hot && hot.state === "on" ? `<div class="warn">🌡 Light is running hot (${hot.attributes.celsius != null ? Math.round(hot.attributes.celsius) + " °C" : "thermal shutdown"}) - check its fan and airflow</div>` : ""}
         <div class="toggles ${offline ? "off" : ""}${lk}"${inertA}>
           <button class="chip ${schedSw && schedSw.state === "on" ? "on" : ""}" data-act="schedule">Schedule ${schedSw ? schedSw.state : "?"}</button>
           <button class="chip ${nightSw && nightSw.state === "on" ? "on" : ""}" data-act="feed">Night feeding</button>
           <button class="chip" data-act="clock">Sync clock</button>
         </div>
-        <div class="${offline ? "off" : ""}">${this._chart(ramps, nowMin)}</div>
+        <div class="${offline ? "off" : ""}">${this._chart(ramps, nowMin, glow, offline ? {} : levels)}</div>
+        ${offline ? "" : `<div class="foot nowline">Output now: ${this._nowText(levels)}${glow ? " · 🌙 shaded = night glow (dashed)" : ""}</div>`}
+        ${baked.length ? `<div class="foot baked">Your schedule itself keeps ${baked.map((b) => `${LABEL(b.color)} ${b.level / 10}%`).join(", ")} on overnight (not the night light).
+          <span${inertA}><button class="chip" data-act="darken">Make nights dark</button></span></div>` : ""}
         <div class="presets ${offline ? "off" : ""}${lk}"${inertA}>
           ${presetSel ? `<select data-preset>${(presetSel.attributes.options || []).map((o) =>
             `<option ${o === presetSel.state ? "selected" : ""}>${o}</option>`).join("")}</select>
@@ -162,6 +183,12 @@ class AquaIlluminationCard extends HTMLElement {
           ${lightsOff ? `<button class="chip ${lightsOff.state === "on" ? "on" : ""}" data-act="off">${lightsOff.state === "on" ? "Resume" : "Lights off…"}</button>` : ""}
           <button class="chip" data-act="export">Export presets</button>
           <button class="chip" data-act="import">Import…</button>
+        </div>
+        <div class="presets ${offline ? "off" : ""}${lk}"${inertA}>
+          ${maint ? `<button class="chip ${maint.state === "on" ? "on" : ""}" data-act="maint">${maint.state === "on" ? "End maintenance" : "Maintenance"}</button>` : ""}
+          ${view ? `<button class="chip ${view.state === "on" ? "on" : ""}" data-act="view">${view.state === "on" ? "End viewing" : "Viewing"}</button>` : ""}
+          ${storm ? `<button class="chip" data-act="storm">⚡ Storm</button>` : ""}
+          ${accl ? `<button class="chip ${accl.state === "on" ? "on" : ""}" data-act="accl">Acclimation${accl.state === "on" ? " " + Math.round(accl.attributes.level) + "%" : "…"}</button>` : ""}
         </div>
         <div class="sliders ${offline ? "off" : ""}${lk}"${inertA}>
           ${chans.map((c) => this._slider(c)).join("")}
@@ -651,7 +678,7 @@ class AquaIlluminationCard extends HTMLElement {
     return Number.isNaN(t) ? "?" : this._dur(Math.max(0, (Date.now() - t) / 1000));
   }
 
-  _chart(ramps, nowMin) {
+  _chart(ramps, nowMin, glow, levels) {
     const W = 360, H = 120;
     const x = (t) => (t / 1440) * W;
     const y = (i) => H - (Math.min(i, 1000) / 1000) * (H - 6) - 3;
@@ -659,7 +686,6 @@ class AquaIlluminationCard extends HTMLElement {
     for (const r of ramps) {
       const pts = r.points || [];
       if (pts.length < 2) continue;
-      // Hold flat before the first and after the last point (24h wrap).
       const d = pts.map((p, n) => `${n ? "L" : "M"}${x(p.time).toFixed(1)},${y(p.intensity).toFixed(1)}`).join(" ");
       paths += `<path d="${d}" fill="none" stroke="${COLORS[r.color] || "#888"}" stroke-width="1.8" opacity="0.9"/>`;
     }
@@ -668,8 +694,77 @@ class AquaIlluminationCard extends HTMLElement {
       grid += `<line x1="${x(h * 60)}" x2="${x(h * 60)}" y1="0" y2="${H}" class="grid"/>`
         + `<text x="${x(h * 60) + 2}" y="${H - 2}" class="tick">${String(h).padStart(2, "0")}</text>`;
     }
-    const now = nowMin === null ? "" : `<line x1="${x(nowMin)}" x2="${x(nowMin)}" y1="0" y2="${H}" class="now"/>`;
-    return `<svg viewBox="0 0 ${W} ${H}" class="chart">${grid}${paths}${now}</svg>`;
+    // Night glow: its stretches of the day are shaded and drawn dashed.
+    let body = paths, shade = "";
+    if (glow && glow.start !== glow.end) {
+      const spans = glow.start < glow.end ? [[glow.start, glow.end]] : [[glow.start, 1440], [0, glow.end]];
+      const rect = ([a, b]) => `<rect x="${x(a)}" y="0" width="${x(b - a)}" height="${H}"/>`;
+      const outside = [[0, 1440]].flatMap(() => (glow.start < glow.end
+        ? [[0, glow.start], [glow.end, 1440]] : [[glow.end, glow.start]]));
+      shade = `<g class="glow">${spans.map(rect).join("")}</g>`;
+      body = `<defs><clipPath id="gin">${spans.map(rect).join("")}</clipPath><clipPath id="gout">${outside.map(rect).join("")}</clipPath></defs>`
+        + `<g clip-path="url(#gout)">${paths}</g><g clip-path="url(#gin)" stroke-dasharray="4 3">${paths}</g>`;
+    }
+    const now = nowMin === null ? "" : `<line x1="${x(nowMin)}" x2="${x(nowMin)}" y1="0" y2="${H}" class="now"/>`
+      + Object.entries(levels || {}).filter(([, v]) => v > 0).map(([k, v]) =>
+        `<circle class="live" cx="${x(nowMin)}" cy="${y(v * 10)}" r="3" fill="${COLORS[k] || "#888"}"/>`).join("");
+    return `<svg viewBox="0 0 ${W} ${H}" class="chart">${grid}${shade}${body}${now}</svg>`;
+  }
+
+  _nowText(levels) {
+    const on = Object.entries(levels).filter(([, v]) => v > 0);
+    if (!on.length) return "all channels off";
+    return on.map(([k, v]) => `${LABEL(k)} ${v}%`).join(" · ");
+  }
+
+  // Channels the DAY schedule itself leaves on at midnight, below their daytime peak.
+  _overnight(ramps) {
+    return ramps.map((r) => ({ color: r.color, level: valueAt(r.points || [], 0),
+      peak: Math.max(0, ...(r.points || []).map((p) => p.intensity)) }))
+      .filter((b) => b.level > 0 && b.level < b.peak);
+  }
+
+  async _darkenNights() {
+    const ramps = this._lastDay || [];
+    const found = this._overnight(ramps);
+    if (!found.length || !confirm("Set the schedule's overnight levels to zero?")) return;
+    const zero = Object.fromEntries(found.map((b) => [b.color, b.level]));
+    const dark = ramps.map((r) => ({ color: r.color, points: r.points.map((p) => ({
+      time: p.time, intensity: r.color in zero && p.intensity <= zero[r.color] ? 0 : p.intensity })) }));
+    const sched = this._hass.states[this._config.entity];
+    try {
+      await this._hass.callService("aqua_illumination", "set_schedule", {
+        entity_id: this._config.entity, name: (sched && sched.state) || "default", ramps: dark });
+      this._lastDay = dark;
+    } catch (err) { alert(`Could not save: ${err.message || err}`); }
+  }
+
+  // ---- acclimation -----------------------------------------------------
+  _startAccl() {
+    const sched = this._hass.states[this._config.entity];
+    const a = (sched && sched.attributes.acclimation) || {};
+    this._sheet = { accl: true, enable: !!a.enable, start: a.start_percent ?? 40, days: a.days ?? 28 };
+    const s = this._sheet;
+    this._card.innerHTML = `<div class="pad">
+      <div class="head"><div class="title">Acclimation</div></div>
+      <div class="foot">Start the whole schedule dimmer and raise it to full a little each day. Good for new corals.</div>
+      <div class="presets"><label><input type="checkbox" data-a="enable" ${s.enable ? "checked" : ""}> Enabled</label></div>
+      <div class="presets"><span>Start at</span><input type="range" min="10" max="100" step="5" value="${s.start}" data-a="start" style="flex:1"><span data-sv>${s.start}%</span></div>
+      <div class="presets"><span>Over</span><input type="number" min="1" max="180" value="${s.days}" data-a="days" style="width:70px"><span>days</span></div>
+      ${a.enable ? `<div class="foot">Today: ${a.level}% of full (started ${a.started}). Changing these keeps the start date.</div>` : ""}
+      <div class="toggles"><button class="chip on" data-asave>Save</button><button class="chip" data-acancel>Cancel</button></div></div>`;
+    const q = (sel) => this._card.querySelector(sel);
+    q("[data-a=enable]").onchange = (ev) => { s.enable = ev.target.checked; };
+    q("[data-a=start]").oninput = (ev) => { s.start = Number(ev.target.value); q("[data-sv]").textContent = `${s.start}%`; };
+    q("[data-a=days]").onchange = (ev) => { s.days = Math.max(1, Math.min(180, Number(ev.target.value) || 28)); };
+    q("[data-acancel]").onclick = () => { this._sheet = null; this._render(); };
+    q("[data-asave]").onclick = async () => {
+      try {
+        await this._hass.callService("aqua_illumination", "set_acclimation", {
+          entity_id: this._config.entity, enable: s.enable, start_percent: s.start, days: s.days });
+      } catch (err) { alert(`Could not save: ${err.message || err}`); return; }
+      this._sheet = null; this._render();
+    };
   }
 
   _slider(c) {
@@ -711,6 +806,11 @@ class AquaIlluminationCard extends HTMLElement {
         }
         if (a === "edit") this._startDesigner();
         if (a === "night") this._startNight();
+        if (a === "accl") this._startAccl();
+        if (a === "maint") call("switch", "toggle", { entity_id: `switch.${this._prefix}_maintenance_light` });
+        if (a === "view") call("switch", "toggle", { entity_id: `switch.${this._prefix}_viewing_light` });
+        if (a === "storm") call("button", "press", { entity_id: `button.${this._prefix}_lightning_storm` });
+        if (a === "darken") this._darkenNights();
         if (a === "off") {
           const sw = this._e("switch", "lights_off");
           if (sw && sw.state === "on") { call("aqua_illumination", "cancel_lights_off", { entity_id: this._config.entity }); return; }
@@ -741,6 +841,10 @@ AquaIlluminationCard.css = `
   .meta{opacity:.7}
   .warn{color:var(--error-color,#c33);margin:6px 0}
   .off{opacity:.4;pointer-events:none}
+  .glow rect{fill:var(--primary-color,#03a9f4);opacity:.12}
+  .live{stroke:var(--card-background-color,#fff);stroke-width:1}
+  .nowline{margin-top:4px}
+  .baked{margin-top:4px}
   .locked{opacity:.7;pointer-events:none}
   .lockbtn{margin-left:6px;padding:2px 12px}
   .meta{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:2px 6px}

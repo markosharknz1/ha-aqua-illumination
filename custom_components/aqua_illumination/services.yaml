@@ -234,3 +234,41 @@ import_presets:
       default: false
       selector:
         boolean:
+set_acclimation:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: aqua_illumination
+          multiple: true
+    enable:
+      selector:
+        boolean:
+    start_percent:
+      selector:
+        number:
+          min: 10
+          max: 100
+          unit_of_measurement: "%"
+    days:
+      selector:
+        number:
+          min: 1
+          max: 180
+          unit_of_measurement: days
+storm:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: aqua_illumination
+          multiple: true
+    duration:
+      default: 20
+      selector:
+        number:
+          min: 5
+          max: 120
+          unit_of_measurement: s

@@ -80,6 +80,16 @@ IMPORT_PRESETS = vol.Schema({
     vol.Required("data"): vol.Any(cv.string, dict),
     vol.Optional("replace", default=False): cv.boolean,
 })
+SET_ACCLIMATION = vol.Schema({
+    **_BASE,
+    vol.Optional("enable"): cv.boolean,
+    vol.Optional("start_percent"): vol.All(vol.Coerce(float), vol.Range(min=10, max=100)),
+    vol.Optional("days"): vol.All(vol.Coerce(int), vol.Range(min=1, max=180)),
+})
+STORM = vol.Schema({
+    **_BASE,
+    vol.Optional("duration", default=20): vol.All(vol.Coerce(float), vol.Range(min=5, max=120)),
+})
 COPY_SCHEDULE = vol.Schema({
     vol.Required("source"): cv.entity_id,
     vol.Required("entity_id"): cv.entity_ids,
@@ -192,6 +202,17 @@ def async_register_services(hass: HomeAssistant) -> None:
         DOMAIN, "export_presets", export_presets, EXPORT_PRESETS,
         supports_response=SupportsResponse.ONLY)
     hass.services.async_register(DOMAIN, "import_presets", import_presets, IMPORT_PRESETS)
+    async def set_acclimation(call: ServiceCall) -> None:
+        await _run(call, lambda c, d: c.async_set_acclimation(
+            d.get("enable"), d.get("start_percent"), d.get("days")))
+
+    async def storm(call: ServiceCall) -> None:
+        async def go(c, d):
+            c.async_start_storm(d["duration"])
+        await _run(call, go)
+
+    hass.services.async_register(DOMAIN, "set_acclimation", set_acclimation, SET_ACCLIMATION)
+    hass.services.async_register(DOMAIN, "storm", storm, STORM)
     hass.services.async_register(DOMAIN, "set_stealth", set_stealth, SET_STEALTH)
     hass.services.async_register(DOMAIN, "apply_preset", apply_preset, SET_PRESET)
     hass.services.async_register(DOMAIN, "save_preset", save_preset, SAVE_PRESET)

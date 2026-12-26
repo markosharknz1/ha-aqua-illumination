@@ -16,6 +16,8 @@ from .const import (
     CONF_NIGHT_FEED_CHANNELS,
     CONF_NIGHT_FEED_LEVEL,
     CONF_POLL_INTERVAL,
+    CONF_TEMP_ALERT,
+    DEFAULT_TEMP_ALERT,
     DEFAULT_AUTO_CLOCK,
     DEFAULT_NIGHT_FEED_LEVEL,
     DEFAULT_POLL_INTERVAL,
@@ -163,6 +165,9 @@ class AquaOptionsFlow(config_entries.OptionsFlow):
                     default=o.get(CONF_NIGHT_FEED_LEVEL, DEFAULT_NIGHT_FEED_LEVEL),
                 ): vol.All(vol.Coerce(float), vol.Range(min=0, max=100)),
                 **extra,
+                vol.Optional(
+                    CONF_TEMP_ALERT, default=o.get(CONF_TEMP_ALERT, DEFAULT_TEMP_ALERT),
+                ): vol.All(vol.Coerce(float), vol.Range(min=30, max=90)),
                 vol.Optional(
                     CONF_POLL_INTERVAL,
                     default=o.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),

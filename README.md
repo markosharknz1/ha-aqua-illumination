@@ -25,6 +25,10 @@ planned in the same repo — see [Roadmap](#roadmap).
 | `switch.<light>_schedule` | the light's own schedule on/off |
 | `switch.<light>_night_feeding` | manual mode, only red at 25 %; off restores the previous look and schedule |
 | `switch.<light>_night_light` | a low glow on chosen channels over a night window, laid over the schedule (window/level/channels: `set_night_light` or the card). The schedule you edit stays separate, so editing it never loses the glow |
+| `switch.<light>_maintenance_light` / `_viewing_light` | everything full for tank work, or a white-leaning look for viewing and photos; back to normal when switched off or after an hour |
+| `button.<light>_lightning_storm` | about 20 s of lightning, then back to what the light was doing (`storm` service takes a `duration`) |
+| `switch.<light>_acclimation` | the schedule starts dimmer and climbs to full over some weeks (`set_acclimation`: `start_percent`, `days`) |
+| `binary_sensor.<light>_overheating` | on above the temperature set in options (default 55 °C) or on thermal shutdown; raises a notification and the `aqua_illumination_overheat` event |
 | `switch.<light>_all_lights` | **All lights on / off** for automations such as Feed and Water: off = every channel off; on = back to exactly what the light was doing (levels + schedule). Add it to Feed and Water's *Channel(s) to turn off while feeding* |
 | `switch.<light>_lights_off` | lights off until switched back on, or for a set time (`lights_off` service); the previous look and schedule come back, even across a restart |
 | `switch.<light>_lunar_cycle`, `time.<light>_lunar_start` / `_end` | lunar mode: during the window the schedule's levels are *reduced* by moon phase (it adds no light — give the schedule a low night level for a "moon") |
@@ -55,6 +59,9 @@ Night feeding / Sync clock buttons.
 
 ## Follow the moon
 In the card's **Night light** sheet, tick **Follow the moon**. The glow then switches on at the real **moonrise** and off at **moonset** (only inside your night hours, so it never lights the day), and its brightness follows the phase: your *Level at full moon* times how lit the moon is, never below *Never below* % of that. On a new moon, or any night the moon is down for the whole night, there is no glow. Moon times are calculated for your Home Assistant location (checked against the US Naval Observatory: moonrise/moonset within about 8 minutes, phase brightness within about 5 %) and refreshed daily at noon. While it's on, the light's own *Lunar cycle* is switched off (it would dim the glow a second time) and restored when you untick it. Built-in presets no longer bake a night glow into the day schedule by default (use the night light for that).
+
+## When the light is unreachable
+Once a light has connected once, it still loads after a restart even if it cannot be reached: entities show as unavailable, the Connection sensor is off, and everything comes back by itself.
 
 ## Setup, options, dashboard
 - **Add integration** offers *Enter the IP* or *Search my network* (scans your subnet for lights, or the networks you list). Lights that change address are re-found by DHCP discovery.
@@ -97,6 +104,8 @@ Verified on real hardware: reads, channel writes, schedule read+write, schedule 
 the card in a browser. See `CLAUDE.md`.
 
 ## Develop
+Tests inside a real Home Assistant core: `pip install -r requirements-test.txt` then `pytest -c pytest-ha.ini`.
+
 ```
 python -m pytest -p no:socket -p no:homeassistant -q
 ```

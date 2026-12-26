@@ -53,7 +53,8 @@
           "poll_interval": "Poll interval (seconds)",
           "auto_clock": "Keep the light's clock correct automatically",
           "night_feed_level": "Night feeding level (%)",
-          "night_feed_channels": "Night feeding channels (none ticked = the red channels)"
+          "night_feed_channels": "Night feeding channels (none ticked = the red channels)",
+          "temp_alert": "Overheat alert at (\u00b0C)"
         }
       }
     }

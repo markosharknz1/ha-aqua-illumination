@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,11 +20,16 @@ from .api import (
 )
 from .const import (
     CLOCK_DRIFT_SECONDS,
+    DEFAULT_TEMP_ALERT,
     DOMAIN,
     OFFLINE_AFTER_FAILURES,
     SCHEDULE_REFRESH_EVERY,
 )
 from .dropout import DropoutTracker
+from .effects import (
+    acclimation_factor, clean_acclimation, default_acclimation, scale_schedule, storm_frames,
+)
+from .overheat import is_overheating
 from .moon import moon_phase, night_glow_window
 from .night import clean_night, compose, default_night, effective_night
 from .presets import build_schedule, key_for_label, normalize
@@ -67,6 +73,13 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
         self._moon_unsub = None
         self.night_feed_level: float = 25.0
         self.night_feed_channels: list[str] = []
+        # What the light can do, remembered so it can load while unreachable.
+        self.caps: dict = {}
+        self.acclimation: dict = default_acclimation()
+        self.temp_limit: float = DEFAULT_TEMP_ALERT
+        self.overheating = False
+        self._accl_unsub = None
+        self._storm_task = None
 
     async def async_load_store(self) -> None:
         """Read the saved layers/presets/hold. Must run BEFORE the first refresh:
@@ -77,7 +90,30 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
         self._written = stored.get("written")
         self._stored_night = stored.get("night") or {}
         self.override = stored.get("override")
+        self.caps = stored.get("caps") or {}
+        self.power_max = self.caps.get("power_max") or {}
+        try:
+            self.acclimation = clean_acclimation(stored.get("acclimation") or {})
+        except (ValueError, TypeError):
+            self.acclimation = default_acclimation()
         self._store_loaded = True
+
+    def start_offline(self, error: str) -> bool:
+        """The light did not answer at startup: stand in a placeholder snapshot so
+        every entity exists (and reads unavailable) until it does. False if we
+        have never seen this light, so there is nothing to build entities from."""
+        channels = self.caps.get("channels")
+        if not channels:
+            return False
+        self.data = {
+            "colors": {c: 0 for c in channels}, "schedule_enabled": False,
+            "temperature": {}, "clock": {}, "schedule": self.day or {},
+            "lunar": {"enable": False, "start": 0, "end": 0} if self.caps.get("lunar") else None,
+            "stealth": {} if self.caps.get("stealth") else None,
+        }
+        self.dropout.mark_offline(dt_util.utcnow(), error)
+        self.last_update_success = False
+        return True
 
     async def async_load_extras(self) -> None:
         """Night config (needs the channel list), re-arm a held timer, and the
@@ -94,6 +130,21 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
                 await self.async_refresh_moon()
             except AquaIlluminationError as err:
                 _LOGGER.warning("%s: follow-the-moon update failed (%s)", self.name, err)
+        self._accl_unsub = async_track_time_change(self.hass, self._accl_tick, hour=0, minute=5, second=0)
+        if self.last_update_success:
+            await self._load_power()
+            await self._remember_caps()
+
+    async def _remember_caps(self) -> None:
+        caps = {
+            "channels": self.channels, "lunar": self.data.get("lunar") is not None,
+            "stealth": self.data.get("stealth") is not None, "power_max": self.power_max,
+        }
+        if caps != self.caps:
+            self.caps = caps
+            await self._async_save()
+
+    async def _load_power(self) -> None:
         try:
             power = await self.client.power()
         except AquaIlluminationError:
@@ -113,6 +164,7 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
         await self._store.async_save({
             "presets": self.saved_presets, "day": self.day, "night": self.night,
             "written": self._written, "override": self.override,
+            "caps": self.caps, "acclimation": self.acclimation,
         })
 
     def day_schedule(self) -> dict | None:
@@ -133,6 +185,9 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
                 self.name,
             )
             self.day, self._written = light, cur
+            if self.acclimation.get("enable"):
+                _LOGGER.warning("%s: acclimation switched off (schedule was replaced)", self.name)
+                self.acclimation["enable"] = False
             return True
         return False
 
@@ -206,9 +261,113 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
                 # that never answered since HA started.
                 self._announce(offline=True)
             raise
-        if self.dropout.success(dt_util.utcnow()) and self._announced:
+        recovered = self.dropout.success(dt_util.utcnow())
+        if recovered and self._announced:
             self._announce(offline=False)
+        self._check_overheat(data["temperature"])
+        if recovered:
+            self.hass.async_create_task(self._after_recovery())
         return data
+
+    async def _after_recovery(self) -> None:
+        """Catch up on what could not be done while the light was away."""
+        if not self.power_max:
+            await self._load_power()
+        await self._remember_caps()
+        try:
+            await self.async_refresh_moon()
+            await self.async_refresh_acclimation()
+        except (AquaIlluminationError, ValueError) as err:
+            _LOGGER.warning("%s: catch-up after reconnect failed (%s)", self.name, err)
+
+    def _check_overheat(self, temperature: dict) -> None:
+        was = self.overheating
+        self.overheating = is_overheating(temperature, self.temp_limit, was)
+        if self.overheating == was:
+            return
+        from homeassistant.components import persistent_notification
+
+        label = f"AI {self.identity.get('product', 'Prime')} {self.serial[-4:]}"
+        notif_id = f"{DOMAIN}_overheat_{self.serial}"
+        payload = {"serial": self.serial, "name": label, "celsius": temperature.get("celsius")}
+        if self.overheating:
+            self.hass.bus.async_fire(f"{DOMAIN}_overheat", payload)
+            persistent_notification.async_create(
+                self.hass,
+                f"{label} is running hot ({temperature.get('celsius', 0):.0f} \u00b0C). "
+                "Check its fan and the space around it.",
+                title="Aquarium light overheating", notification_id=notif_id,
+            )
+        else:
+            self.hass.bus.async_fire(f"{DOMAIN}_overheat_cleared", payload)
+            persistent_notification.async_dismiss(self.hass, notif_id)
+
+    # -- acclimation ----------------------------------------------------
+    @property
+    def acclimation_level(self) -> float:
+        """Percent of full schedule output today."""
+        return round(acclimation_factor(self.acclimation, dt_util.now().date()) * 100, 1)
+
+    def _compose(self, day: dict) -> dict:
+        scaled = scale_schedule(day, acclimation_factor(self.acclimation, dt_util.now().date()))
+        return compose(scaled, self._effective_night())
+
+    async def async_set_acclimation(
+        self, enable: bool | None = None, start_percent: float | None = None,
+        days: int | None = None,
+    ) -> None:
+        new = clean_acclimation({**self.acclimation, **{
+            k: v for k, v in (("enable", enable), ("start_percent", start_percent), ("days", days))
+            if v is not None}})
+        if new["enable"] and not self.acclimation.get("enable"):
+            new["started"] = dt_util.now().date().isoformat()
+        self.acclimation = new
+        await self._write_composed()
+
+    async def async_refresh_acclimation(self) -> None:
+        if not self.acclimation.get("enable") or self.day is None:
+            return
+        if acclimation_factor(self.acclimation, dt_util.now().date()) >= 1:
+            self.acclimation["enable"] = False  # finished
+        composed = validate_schedule(self._compose(self.day), self.channels)
+        if normalize(composed) != self._written:
+            await self._write_composed()
+        else:
+            await self._async_save()
+            self.async_update_listeners()
+
+    async def _accl_tick(self, _now) -> None:
+        try:
+            await self.async_refresh_acclimation()
+        except (AquaIlluminationError, ValueError) as err:
+            _LOGGER.warning("%s: acclimation step failed (%s)", self.name, err)
+
+    # -- storm ----------------------------------------------------------
+    def async_start_storm(self, seconds: float = 20) -> None:
+        if self.override is not None or (self._storm_task and not self._storm_task.done()):
+            raise ValueError("the lights are being held (lights off, preview or a scene); resume first")
+        self._storm_task = self.hass.async_create_task(self._run_storm(seconds))
+
+    async def _run_storm(self, seconds: float) -> None:
+        base = dict(self.data["colors"])
+        # Hold the current look first: that is what gets restored, even across a restart.
+        await self.async_override({c: v / 10 for c, v in base.items()}, 3, "storm")
+        if not any(base.values()):
+            base = {c: (150 if c in ("blue", "deep_blue", "royal") else 0) for c in base}
+        try:
+            for levels, hold in storm_frames(base, seconds):
+                if (self.override or {}).get("reason") != "storm":
+                    return  # someone else took over
+                await self.client.set_colors(levels)
+                await asyncio.sleep(hold)
+        except AquaIlluminationError as err:
+            _LOGGER.warning("%s: storm interrupted (%s)", self.name, err)
+        finally:
+            if (self.override or {}).get("reason") == "storm":
+                try:
+                    await self.async_cancel_override()
+                except AquaIlluminationError:
+                    self._arm_override(retry_seconds=60)
 
     def _announce(self, *, offline: bool) -> None:
         """Fire an event and raise/clear a persistent notification, so a drop is
@@ -318,11 +477,11 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
         if (self.data or {}).get("schedule_enabled", True):
             await self.client.set_schedule_enabled(False)
         await self.client.set_colors(levels)
-        await self.async_request_refresh()
+        await self.async_refresh()
 
     async def async_set_schedule_enabled(self, enable: bool) -> None:
         await self.client.set_schedule_enabled(enable)
-        await self.async_request_refresh()
+        await self.async_refresh()
 
     async def async_set_lunar(
         self, enable: bool | None = None, start: int | None = None, end: int | None = None
@@ -338,7 +497,7 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
             if not 0 <= v < 1440:
                 raise ValueError("moonlight times must be 00:00-23:59")
         await self.client.set_lunar(bool(enable), int(start), int(end))
-        await self.async_request_refresh()
+        await self.async_refresh()
 
     async def async_set_stealth(
         self, enable: bool | None = None, dim: bool | None = None,
@@ -355,7 +514,7 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
             cur["intensity"] if intensity is None else percent_to_raw(intensity),
             cur["suspend"] if suspend is None else int(round(suspend * 1000)),
         )
-        await self.async_request_refresh()
+        await self.async_refresh()
 
     async def async_set_schedule(self, schedule: dict) -> None:
         """Write a schedule as the DAY layer; the night glow (if on) is composed on top."""
@@ -366,12 +525,12 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
         day = self.day or validate_schedule(
             (self.data or {}).get("schedule") or await self.client.schedule(), self.channels)
         self.day = day
-        composed = validate_schedule(compose(day, self._effective_night()), self.channels)
+        composed = validate_schedule(self._compose(day), self.channels)
         await self.client.set_schedule(composed)
         self._written = normalize(composed)
         await self._async_save()
         self._schedule = None  # force a re-read
-        await self.async_request_refresh()
+        await self.async_refresh()
 
     async def async_set_night(self, **changes) -> None:
         """Change the night-light layer; unspecified fields keep their value."""
@@ -442,7 +601,7 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
         self._compute_moon()
         if not self.night.get("follow_moon") or self.day is None:
             return
-        composed = validate_schedule(compose(self.day, self._effective_night()), self.channels)
+        composed = validate_schedule(self._compose(self.day), self.channels)
         if normalize(composed) != self._written:
             await self._write_composed()
         else:
@@ -473,11 +632,11 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
     ) -> None:
         """Hold manual levels (``None`` = everything off) for ``minutes`` (``None`` =
         until cancelled); the previous colours and schedule on/off are restored after."""
-        d = self.data or {}
         if self.override is None:
+            # Ask the light, not the last poll: this is what gets restored.
             self.override = {
-                "colors": dict(d.get("colors") or {}),
-                "schedule_enabled": d.get("schedule_enabled", True),
+                "colors": await self.client.colors(),
+                "schedule_enabled": await self.client.schedule_enabled(),
             }
         until = None if minutes is None else dt_util.utcnow() + timedelta(minutes=minutes)
         self.override.update(until=until.isoformat() if until else None, reason=reason)
@@ -497,7 +656,7 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
         await self.client.set_schedule_enabled(bool(prev["schedule_enabled"]))
         self.override = None
         await self._async_save()
-        await self.async_request_refresh()
+        await self.async_refresh()
 
     def _cancel_override_timer(self) -> None:
         if self._override_unsub:
@@ -527,6 +686,11 @@ class AquaCoordinator(DataUpdateCoordinator[dict]):
 
     async def async_shutdown(self) -> None:
         self._cancel_override_timer()
+        if self._storm_task:
+            self._storm_task.cancel()
+        if self._accl_unsub:
+            self._accl_unsub()
+            self._accl_unsub = None
         if self._moon_unsub:
             self._moon_unsub()
             self._moon_unsub = None

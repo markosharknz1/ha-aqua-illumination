@@ -6,6 +6,10 @@ CONF_NAME = "name"
 CONF_POLL_INTERVAL = "poll_interval"
 CONF_AUTO_CLOCK = "auto_clock"
 CONF_NIGHT_FEED_LEVEL = "night_feed_level"
+CONF_TEMP_ALERT = "temp_alert"
+CONF_IDENTITY = "identity"
+DEFAULT_TEMP_ALERT = 55  # degrees C at the heatsink
+SCENE_MINUTES = 60      # maintenance / viewing light revert after this
 CONF_NIGHT_FEED_CHANNELS = "night_feed_channels"
 DEFAULT_NIGHT_FEED_LEVEL = 25  # percent
 

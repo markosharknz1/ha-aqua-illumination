@@ -56,6 +56,11 @@ Card: red "Schedule is OFF" banner + Turn on (inert while locked, hidden when li
 ## v0.8.2 (local commit, not released)
 Card + services are now registered by `async_setup` and at the very start of `async_setup_entry` (before contacting the light). Before this, an unreachable light (ConfigEntryNotReady retry loop) meant the card JS was never served -> every dashboard showed "Custom element doesn't exist: aqua-illumination-card" (user hit it 2026-11-19: HA got OSError 113 "no route to host" to the light while the user's PC could ping/reach it). Card now treats an `unavailable` Connection sensor as offline (banner + disabled controls). Not unit-testable without a running HA (hass.http); node-stub render of an all-unavailable card checked.
 
+## v0.9.0 (local commit, not released) - card 0.9.0
+Offline startup (cached identity in entry.data + `caps` in the Store; `coordinator.start_offline`; entry LOADS with entities unavailable, only a never-seen light retries), overheat (overheat.py, option `temp_alert`), acclimation (effects.py, scales the DAY layer; switched off if the schedule is replaced outside HA), maintenance/viewing scene switches (60 min holds), lightning storm (button + `storm` service), card: live output dots + "Output now", night glow shaded/dashed, "schedule keeps X on overnight" + Make nights dark, new chips, acclimation sheet.
+BUG FIXED: writes used async_request_refresh (debounced 10 s), so the next action saw stale data and saved the wrong state to restore. Now async_refresh, and overrides snapshot from the light.
+TESTS: `pytest -c pytest-ha.ini` = real HA core in-process (10 tests, works on Windows; async_get_clientsession must be patched); pure suite `python -m pytest -p no:socket -p no:homeassistant -q`. Use the HA suite for every change. New features NOT run on the physical light; storm timing over real HTTP unmeasured.
+
 ## NOT verified
 Entity layer on a running HA (platform setup, registry, dhcp step); card against real HA; night-feeding restore across a restart;
 `power`-endpoint HD overdrive (>100 %) not exposed.

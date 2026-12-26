@@ -12,7 +12,28 @@ from .entity import AquaEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([ConnectionSensor(hass.data[DOMAIN][entry.entry_id])])
+    coord = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([ConnectionSensor(coord), OverheatSensor(coord)])
+
+
+class OverheatSensor(AquaEntity, BinarySensorEntity):
+    """On when the light is hotter than the limit set in options, or has shut itself down."""
+
+    _attr_name = "Overheating"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "overheating")
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.overheating
+
+    @property
+    def extra_state_attributes(self):
+        t = self.coordinator.data.get("temperature") or {}
+        return {"celsius": t.get("celsius"), "limit": self.coordinator.temp_limit,
+                "thermal_shutdown": t.get("thermal_shutdown_status")}
 
 
 class ConnectionSensor(AquaEntity, BinarySensorEntity):

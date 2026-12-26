@@ -35,6 +35,13 @@ class DropoutTracker:
         self.last_seen = now
         return recovered
 
+    def mark_offline(self, now: datetime, error: str) -> None:
+        """The light was already unreachable when we started: offline straight
+        away, without counting it as a dropout."""
+        self.failures = self.threshold
+        self.offline_since = now
+        self.last_error = error
+
     def failure(self, now: datetime, error: str) -> bool:
         """Record a failed poll. Returns True once the light counts as offline."""
         self.failures += 1
